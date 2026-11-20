@@ -381,6 +381,96 @@ function deleteReportFromDb(id) {
     });
 }
 
+window.deleteRepHistoryRecord = function(id) {
+    if (!confirm('Are you sure you want to delete this sales record? This will permanently remove it from your dashboard.')) return;
+    deleteReportFromDb(id)
+        .then(() => {
+            renderRepsLeaderboard();
+            updateDashboard();
+        })
+        .catch(err => {
+            alert('Failed to delete record: ' + err);
+        });
+};
+
+function deduplicateDatabaseRecords(silent = false) {
+    if (!db) return Promise.reject('No database connection');
+    
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction('reports', 'readonly');
+        const store = tx.objectStore('reports');
+        const req = store.getAll();
+        
+        req.onsuccess = (e) => {
+            const allReports = e.target.result || [];
+            if (allReports.length === 0) {
+                if (!silent) alert('No reports found in the database.');
+                return resolve(0);
+            }
+            
+            const seen = new Map();
+            const duplicateIds = [];
+            
+            allReports.forEach(r => {
+                const senderNorm = resolveRegisteredRepName(r.sender).trim().toLowerCase();
+                const beatNorm = (r.beat || '').trim().toLowerCase();
+                const distNorm = normalizeDistributorName(r.distributor || '').trim().toLowerCase();
+                const dateNorm = (r.date || '').trim();
+                const b = parseInt(r.bottles) || 0;
+                const p = parseInt(r.pouches) || 0;
+                const l = parseInt(r.loose) || 0;
+                const val = Math.round((parseFloat(r.value) || 0) * 100) / 100;
+                
+                const key = `${dateNorm}|${senderNorm}|${beatNorm}|${distNorm}|${b}|${p}|${l}|${val}`;
+                
+                if (seen.has(key)) {
+                    duplicateIds.push(r.id);
+                } else {
+                    seen.set(key, r.id);
+                }
+            });
+            
+            if (duplicateIds.length === 0) {
+                if (!silent) alert('No duplicate sales records found! All records in your database are unique.');
+                return resolve(0);
+            }
+            
+            const confirmed = silent ? true : confirm(
+                `Found ${duplicateIds.length} duplicate sales record(s) in your database (e.g. repeated records on 04-11).\n\n` +
+                `This will remove the repeated duplicate entries while safely preserving the original unique sales.\n\n` +
+                `Do you want to clean them up now?`
+            );
+            
+            if (!confirmed) return resolve(0);
+            
+            const delTx = db.transaction('reports', 'readwrite');
+            const delStore = delTx.objectStore('reports');
+            
+            duplicateIds.forEach(id => {
+                delStore.delete(id);
+            });
+            
+            delTx.oncomplete = () => {
+                loadReportsFromDb().then(() => {
+                    renderRepsLeaderboard();
+                    updateDashboard();
+                    if (!silent) {
+                        alert(`Successfully removed ${duplicateIds.length} duplicate record(s)! Your database and history have been cleaned.`);
+                    }
+                    resolve(duplicateIds.length);
+                });
+            };
+            
+            delTx.onerror = (err) => {
+                const errMsg = err.target ? err.target.error : err;
+                if (!silent) alert('Failed to remove duplicates: ' + errMsg);
+                reject(errMsg);
+            };
+        };
+        req.onerror = (e) => reject(e.target.error);
+    });
+}
+
 // --- Calls & Targets Database Handlers ---
 function loadCallsFromDb() {
     if (!db) return Promise.reject('No database connection');
@@ -1026,6 +1116,12 @@ function initUI() {
     document.getElementById('btn-export-json').addEventListener('click', exportDatabaseToJson);
     document.getElementById('btn-reset-db').addEventListener('click', resetApplicationDatabase);
     
+    const btnDedupDb = document.getElementById('btn-dedup-db');
+    if (btnDedupDb) btnDedupDb.addEventListener('click', () => deduplicateDatabaseRecords(false));
+    
+    const btnRepCleanDups = document.getElementById('btn-rep-clean-dups');
+    if (btnRepCleanDups) btnRepCleanDups.addEventListener('click', () => deduplicateDatabaseRecords(false));
+    
     // Settings Phone Mappings Master Form
     document.getElementById('phone-mapping-form').addEventListener('submit', handlePhoneMappingSubmit);
     
@@ -1289,11 +1385,70 @@ function discardPreview() {
 function savePreviewToDb() {
     if (state.parsedPreview.length === 0) return;
     
-    saveReportsToDb(state.parsedPreview)
+    // Deduplicate against state.reports AND within preview batch
+    const uniqueToSave = [];
+    let skippedDuplicates = 0;
+    const seenPreview = new Set();
+    
+    state.parsedPreview.forEach(rec => {
+        const senderNorm = resolveRegisteredRepName(rec.sender).trim().toLowerCase();
+        const beatNorm = (rec.beat || '').trim().toLowerCase();
+        const distNorm = normalizeDistributorName(rec.distributor || '').trim().toLowerCase();
+        const dateNorm = (rec.date || '').trim();
+        const b = parseInt(rec.bottles) || 0;
+        const p = parseInt(rec.pouches) || 0;
+        const l = parseInt(rec.loose) || 0;
+        
+        const previewKey = `${dateNorm}|${senderNorm}|${beatNorm}|${distNorm}|${b}|${p}|${l}`;
+        
+        // Check duplicate within the same uploaded file
+        if (seenPreview.has(previewKey)) {
+            skippedDuplicates++;
+            return;
+        }
+        seenPreview.add(previewKey);
+        
+        // Check if identical record already exists in database
+        const alreadyExists = state.reports.some(old => {
+            const oldSender = resolveRegisteredRepName(old.sender).trim().toLowerCase();
+            const oldBeat = (old.beat || '').trim().toLowerCase();
+            const oldDist = normalizeDistributorName(old.distributor || '').trim().toLowerCase();
+            const oldDate = (old.date || '').trim();
+            const oldB = parseInt(old.bottles) || 0;
+            const oldP = parseInt(old.pouches) || 0;
+            const oldL = parseInt(old.loose) || 0;
+            
+            return oldDate === dateNorm &&
+                   oldSender === senderNorm &&
+                   oldBeat === beatNorm &&
+                   oldDist === distNorm &&
+                   oldB === b &&
+                   oldP === p &&
+                   oldL === l;
+        });
+        
+        if (alreadyExists) {
+            skippedDuplicates++;
+        } else {
+            uniqueToSave.push(rec);
+        }
+    });
+    
+    if (uniqueToSave.length === 0) {
+        alert(`All ${state.parsedPreview.length} records in this file already exist in your database.\n\nNo duplicate records were added.`);
+        discardPreview();
+        return;
+    }
+    
+    saveReportsToDb(uniqueToSave)
         .then(() => {
-            const count = state.parsedPreview.length;
+            const count = uniqueToSave.length;
             discardPreview();
-            alert(`Successfully saved ${count} reports to database!`);
+            let msg = `Successfully saved ${count} new reports to database!`;
+            if (skippedDuplicates > 0) {
+                msg += `\n\n(${skippedDuplicates} duplicate records already present in the database were automatically skipped).`;
+            }
+            alert(msg);
             switchTab('overview');
         })
         .catch(err => {
@@ -1997,9 +2152,16 @@ function renderRepDetail(name, summary) {
             <td class="text-indigo">₹${r.value.toFixed(2)}</td>
             <td class="text-cyan">₹${repVal.toFixed(2)}</td>
             <td>${discrepancyHtml}</td>
+            <td style="text-align: center;">
+                <button class="btn btn-danger btn-sm" onclick="deleteRepHistoryRecord(${r.id})" title="Delete this entry" style="padding: 0.2rem 0.4rem; font-size: 0.75rem;">
+                    <i data-lucide="trash-2" style="width: 14px; height: 14px;"></i>
+                </button>
+            </td>
         `;
         tbody.appendChild(tr);
     });
+    
+    lucide.createIcons();
     
     // Rep Sales Trend Chart
     const ctx = document.getElementById('chart-rep-trend').getContext('2d');
@@ -3229,26 +3391,49 @@ function syncCloudSubmissions() {
             });
         });
         
-        let addedCount = 0;
-        const promises = newReports.map(newRep => {
-            const isDup = state.reports.some(oldRep => 
-                oldRep.date === newRep.date &&
-                resolveRegisteredRepName(oldRep.sender) === resolveRegisteredRepName(newRep.sender) &&
-                oldRep.beat === newRep.beat &&
-                oldRep.distributor === newRep.distributor &&
-                oldRep.bottles === newRep.bottles &&
-                oldRep.pouches === newRep.pouches &&
-                oldRep.loose === newRep.loose
-            );
+        const toInsert = [];
+        const seenInBatch = new Set();
+        
+        newReports.forEach(newRep => {
+            const senderNorm = resolveRegisteredRepName(newRep.sender).trim().toLowerCase();
+            const beatNorm = (newRep.beat || '').trim().toLowerCase();
+            const distNorm = normalizeDistributorName(newRep.distributor || '').trim().toLowerCase();
+            const dateNorm = (newRep.date || '').trim();
+            const b = parseInt(newRep.bottles) || 0;
+            const p = parseInt(newRep.pouches) || 0;
+            const l = parseInt(newRep.loose) || 0;
+            
+            const batchKey = `${dateNorm}|${senderNorm}|${beatNorm}|${distNorm}|${b}|${p}|${l}`;
+            if (seenInBatch.has(batchKey)) return;
+            seenInBatch.add(batchKey);
+            
+            const isDup = state.reports.some(oldRep => {
+                const oldSender = resolveRegisteredRepName(oldRep.sender).trim().toLowerCase();
+                const oldBeat = (oldRep.beat || '').trim().toLowerCase();
+                const oldDist = normalizeDistributorName(oldRep.distributor || '').trim().toLowerCase();
+                const oldDate = (oldRep.date || '').trim();
+                const oldB = parseInt(oldRep.bottles) || 0;
+                const oldP = parseInt(oldRep.pouches) || 0;
+                const oldL = parseInt(oldRep.loose) || 0;
+                
+                return oldDate === dateNorm &&
+                       oldSender === senderNorm &&
+                       oldBeat === beatNorm &&
+                       oldDist === distNorm &&
+                       oldB === b &&
+                       oldP === p &&
+                       oldL === l;
+            });
             
             if (!isDup) {
-                addedCount++;
-                return saveReportsToDb([newRep]);
+                toInsert.push(newRep);
             }
-            return Promise.resolve();
         });
         
-        return Promise.all(promises).then(() => {
+        const savePromise = toInsert.length > 0 ? saveReportsToDb(toInsert) : Promise.resolve();
+        
+        return savePromise.then(() => {
+            const addedCount = toInsert.length;
             return fetch(`${url}/rest/v1/dsr_submissions`, {
                 method: 'DELETE',
                 headers: {
@@ -3375,40 +3560,55 @@ function renderSalesRepsRegistryTable() {
     lucide.createIcons();
 }
 
-function syncSingleRepToSupabase(name, status) {
+async function syncSingleRepToSupabase(name, status) {
     const url = state.settings.cloud ? state.settings.cloud.supabaseUrl : '';
     const key = state.settings.cloud ? state.settings.cloud.supabaseKey : '';
     
     if (!url || !key) return; // No cloud config saved
     
-    const endpoint = `${url}/rest/v1/sales_reps?on_conflict=name`;
-    
-    fetch(endpoint, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'apikey': key,
-            'Authorization': `Bearer ${key}`,
-            'Prefer': 'resolution=merge-duplicates'
-        },
-        body: JSON.stringify({
-            name: name,
-            status: status
-        })
-    })
-    .then(resp => {
-        if (!resp.ok) {
-            console.error('Failed to sync representative to Supabase:', resp.statusText);
-        } else {
-            console.log(`Successfully synced ${name} (${status}) to Supabase.`);
+    try {
+        const checkResp = await fetch(`${url}/rest/v1/sales_reps?name=eq.${encodeURIComponent(name)}&select=id`, {
+            headers: {
+                'apikey': key,
+                'Authorization': `Bearer ${key}`
+            }
+        });
+        
+        if (checkResp.ok) {
+            const data = await checkResp.json();
+            if (data && data.length > 0) {
+                // Update existing rep status
+                await fetch(`${url}/rest/v1/sales_reps?id=eq.${data[0].id}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'apikey': key,
+                        'Authorization': `Bearer ${key}`
+                    },
+                    body: JSON.stringify({ status: status })
+                });
+                console.log(`Updated ${name} (${status}) in Supabase.`);
+                return;
+            }
         }
-    })
-    .catch(err => {
+        
+        // Insert new rep
+        await fetch(`${url}/rest/v1/sales_reps`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'apikey': key,
+                'Authorization': `Bearer ${key}`
+            },
+            body: JSON.stringify({ name: name, status: status })
+        });
+        console.log(`Successfully added ${name} (${status}) to Supabase.`);
+    } catch (err) {
         console.error('Network error syncing representative to Supabase:', err);
-    });
+    }
 }
 
-function syncAllRepsToSupabase() {
+async function syncAllRepsToSupabase() {
     const url = state.settings.cloud ? state.settings.cloud.supabaseUrl : '';
     const key = state.settings.cloud ? state.settings.cloud.supabaseKey : '';
     
@@ -3420,37 +3620,70 @@ function syncAllRepsToSupabase() {
     const btn = document.getElementById('btn-sync-reps-cloud');
     if (btn) btn.disabled = true;
     
-    const reps = Object.keys(state.salesRepsList);
-    const payloads = reps.map(name => ({
-        name: name,
-        status: state.salesRepsList[name] || 'Active'
-    }));
-    
-    const endpoint = `${url}/rest/v1/sales_reps?on_conflict=name`;
-    
-    fetch(endpoint, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'apikey': key,
-            'Authorization': `Bearer ${key}`,
-            'Prefer': 'resolution=merge-duplicates'
-        },
-        body: JSON.stringify(payloads)
-    })
-    .then(resp => {
-        if (btn) btn.disabled = false;
-        if (!resp.ok) {
-            return resp.text().then(text => {
-                throw new Error(text || 'Failed to sync reps to Supabase');
-            });
+    try {
+        // 1. Fetch current reps in Supabase to avoid unique constraint violations
+        const getResp = await fetch(`${url}/rest/v1/sales_reps?select=id,name,status`, {
+            headers: {
+                'apikey': key,
+                'Authorization': `Bearer ${key}`
+            }
+        });
+        
+        let existingReps = [];
+        if (getResp.ok) {
+            existingReps = await getResp.json();
         }
-        alert('Successfully synchronized all Sales Representatives to your Supabase cloud database!');
-    })
-    .catch(err => {
+        
+        const existingMap = new Map();
+        existingReps.forEach(r => {
+            if (r.name) existingMap.set(r.name.trim().toLowerCase(), r);
+        });
+        
+        // 2. Prepare local reps
+        const reps = Object.keys(state.salesRepsList);
+        const promises = [];
+        
+        for (const name of reps) {
+            const status = state.salesRepsList[name] || 'Active';
+            const norm = name.trim().toLowerCase();
+            
+            if (existingMap.has(norm)) {
+                // Update status of existing rep
+                const existing = existingMap.get(norm);
+                promises.push(
+                    fetch(`${url}/rest/v1/sales_reps?id=eq.${existing.id}`, {
+                        method: 'PATCH',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'apikey': key,
+                            'Authorization': `Bearer ${key}`
+                        },
+                        body: JSON.stringify({ status: status })
+                    })
+                );
+            } else {
+                // Insert new rep
+                promises.push(
+                    fetch(`${url}/rest/v1/sales_reps`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'apikey': key,
+                            'Authorization': `Bearer ${key}`
+                        },
+                        body: JSON.stringify({ name: name, status: status })
+                    })
+                );
+            }
+        }
+        
+        await Promise.all(promises);
+        if (btn) btn.disabled = false;
+        alert(`Successfully synchronized all ${reps.length} Sales Representatives to your Supabase cloud database!`);
+    } catch (err) {
         if (btn) btn.disabled = false;
         alert('Failed to sync reps: ' + err.message);
-    });
+    }
 }
 
 // ==========================================
