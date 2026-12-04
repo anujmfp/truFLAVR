@@ -1166,6 +1166,10 @@ function initUI() {
     // Save/Discard parsed previews buttons
     document.getElementById('btn-clear-preview').addEventListener('click', discardPreview);
     document.getElementById('btn-save-all-parsed').addEventListener('click', savePreviewToDb);
+    const btnClearBottom = document.getElementById('btn-clear-preview-bottom');
+    if (btnClearBottom) btnClearBottom.addEventListener('click', discardPreview);
+    const btnSaveBottom = document.getElementById('btn-save-all-parsed-bottom');
+    if (btnSaveBottom) btnSaveBottom.addEventListener('click', savePreviewToDb);
     
     const btnParsePasted = document.getElementById('btn-parse-pasted-text');
     if (btnParsePasted) btnParsePasted.addEventListener('click', handlePasteTextExtract);
@@ -1691,14 +1695,24 @@ function savePreviewToDb() {
         .then(() => saveReportsToDb(uniqueToSave))
         .then(() => {
             const count = uniqueToSave.length;
+            const repSavedCounts = {};
+            uniqueToSave.forEach(r => {
+                const k = resolveRegisteredRepName(r.sender);
+                repSavedCounts[k] = (repSavedCounts[k] || 0) + 1;
+            });
+            const repSummaryStr = Object.entries(repSavedCounts)
+                .map(([k, v]) => `• ${k}: ${v}`)
+                .join('\n');
+
             discardPreview();
-            let msg = `Successfully saved ${count} new reports to database!`;
+            let msg = `Successfully saved ${count} new report(s) to database!\n\nSaved by Rep:\n${repSummaryStr}`;
             if (newlyRegistered.length > 0) {
                 msg += `\n\nRegistered new rep(s): ${newlyRegistered.join(', ')}.`;
             }
             if (skippedDuplicates > 0) {
                 msg += `\n\n(${skippedDuplicates} duplicate records already present in the database were automatically skipped).`;
             }
+            renderRepsLeaderboard();
             alert(msg);
             switchTab('overview');
         })
@@ -2482,7 +2496,13 @@ function renderRepDetail(name, summary) {
     document.getElementById('detail-rep-loose').textContent = summary.loose.toLocaleString('en-IN');
     
     // History table
-    const repReports = state.reports.filter(r => resolveRegisteredRepName(r.sender) === name).reverse();
+    const repReports = state.reports.filter(r => resolveRegisteredRepName(r.sender).trim().toLowerCase() === name.trim().toLowerCase()).reverse();
+    const dbStatusEl = document.getElementById('rep-db-status');
+    if (dbStatusEl) {
+        const totalInDb = state.reports.length;
+        const latestDate = totalInDb > 0 ? state.reports[totalInDb - 1].date : 'None';
+        dbStatusEl.textContent = `Database status: ${totalInDb} saved report(s) total (Latest date: ${latestDate}) • Showing ${repReports.length} report(s) for ${name}`;
+    }
     const tbody = document.querySelector('#rep-history-table tbody');
     tbody.innerHTML = '';
     
