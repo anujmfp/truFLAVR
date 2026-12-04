@@ -1375,6 +1375,7 @@
                 const endpoint = `${state.config.url}/rest/v1/sales_reps?status=eq.Active&select=name`;
                 const response = await fetch(endpoint, {
                     method: 'GET',
+                    cache: 'no-store',
                     headers: {
                         'Content-Type': 'application/json',
                         'apikey': state.config.key,
@@ -1385,7 +1386,7 @@
                 if (response.ok) {
                     const data = await response.json();
                     if (data && data.length > 0) {
-                        const fetchedReps = data.map(item => item.name).sort();
+                        const fetchedReps = [...new Set(data.map(item => (item.name || '').trim()).filter(Boolean))].sort();
                         localStorage.setItem('truflavr_sales_reps', JSON.stringify(fetchedReps));
                         populateDropdown(fetchedReps);
                     }

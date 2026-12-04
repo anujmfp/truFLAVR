@@ -262,6 +262,18 @@
                                 <button class="btn btn-primary" id="btn-browse-file">Browse File</button>
                                 <input type="file" id="file-uploader" class="file-input" accept=".txt">
                             </div>
+
+                            <div style="margin-top: 1.25rem; padding-top: 1rem; border-top: 1px dashed var(--border-color);">
+                                <label for="paste-dsr-input" style="display: block; font-size: 0.825rem; font-weight: 600; color: var(--text-primary); margin-bottom: 0.5rem;">
+                                    Or Paste WhatsApp Message(s) Directly
+                                </label>
+                                <textarea id="paste-dsr-input" class="form-control" rows="4" placeholder="Paste one or more WhatsApp DSR messages here (e.g. *Daily Sales Report* ...)"></textarea>
+                                <div style="display: flex; justify-content: flex-end; margin-top: 0.5rem;">
+                                    <button class="btn btn-secondary btn-sm" id="btn-parse-pasted-text" style="display: flex; align-items: center; gap: 0.35rem;">
+                                        <i data-lucide="clipboard-check" style="width: 15px; height: 15px;"></i> Extract Pasted Text
+                                    </button>
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Cloud Submissions Sync Card -->
@@ -293,14 +305,16 @@
 
                         <!-- Parsed Records Review Section -->
                         <div class="dashboard-card hidden" id="preview-section">
-                            <div class="card-header-main">
+                            <div class="card-header-main" style="flex-wrap: wrap; gap: 0.75rem;">
                                 <h3>Parsed Report Records (<span id="parsed-count">0</span>)</h3>
-                                <div style="display: flex; gap: 0.75rem;">
+                                <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                                    <input type="text" id="preview-search-input" class="form-control" placeholder="Filter by rep / beat / date..." style="width: 210px; height: 34px; font-size: 0.8rem;">
                                     <button class="btn btn-secondary btn-sm" id="btn-clear-preview">Discard All</button>
                                     <button class="btn btn-primary btn-sm" id="btn-save-all-parsed">Save Confirmed Records</button>
                                 </div>
                             </div>
 
+                            <div id="preview-rep-summary" style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.75rem;"></div>
                             <div id="preview-alert-container"></div>
                             
                             <div class="preview-records-list" id="parsed-records-container">
@@ -312,6 +326,7 @@
 
                 <!-- 3. SALES REP HUB -->
                 <section class="tab-pane" id="pane-reps">
+                    <div id="unregistered-reps-banner" style="margin-bottom: 1rem;"></div>
                     <div class="layout-grid-two" style="grid-template-columns: 1fr 2fr; align-items: start;">
                         <!-- Rep List Card -->
                         <div class="dashboard-card">
@@ -845,6 +860,9 @@
                         <div class="dashboard-card" style="grid-column: span 2;">
                             <div class="card-header-main">
                                 <h3>Sales Rep Phone Master Mapping</h3>
+                                <button class="btn btn-secondary btn-sm" id="btn-rematch-reports" style="display: flex; align-items: center; gap: 0.35rem;" title="Update all previously saved reports using your latest phone mappings and rep names">
+                                    <i data-lucide="refresh-ccw" style="width: 14px; height: 14px;"></i> Re-Match Saved Reports
+                                </button>
                             </div>
                             
                             <div class="alert-banner alert-banner-info">
